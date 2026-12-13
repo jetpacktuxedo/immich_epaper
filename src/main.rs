@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use headers::{ETag, HeaderMapExt, IfNoneMatch};
+use headers::{Authorization, ETag, HeaderMapExt, IfNoneMatch, authorization::Basic};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -136,6 +136,7 @@ fn test_source() -> Source {
 fn app(api_key: HeaderValue, source: Source) -> Router {
     Router::new()
         .route("/frame.png", get(serve_frame))
+        .route("/source", get(serve_source))
         .with_state(Arc::new(App {
             api_key,
             source,
@@ -144,22 +145,15 @@ fn app(api_key: HeaderValue, source: Source) -> Router {
 }
 
 async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
-    let authorized = headers
-        .get("x-api-key")
-        .is_some_and(|key| bool::from(key.as_bytes().ct_eq(app.api_key.as_bytes())));
-    if !authorized {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, r#"ApiKey realm="frame""#)],
-        )
-            .into_response();
+    if !matches_api_key(&headers, &app.api_key) {
+        return unauthorized(r#"ApiKey realm="frame""#);
     }
 
     let condition = headers.typed_get::<IfNoneMatch>();
     match &app.source {
         Source::Test(etag) => {
             let png = (!unchanged(&condition, etag)).then(|| Bytes::from_static(TEST_IMAGE));
-            frame_response(etag.clone(), png)
+            image_response(etag.clone(), "image/png", png)
         }
         Source::Album { current, profiles } => {
             let options: RequestOptions =
@@ -190,7 +184,7 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
                 .parse()
                 .expect("a quoted hex digest is a valid ETag");
             if unchanged(&condition, &etag) {
-                return frame_response(etag, None);
+                return image_response(etag, "image/png", None);
             }
 
             let Ok(permit) = app.slots.clone().try_acquire_owned() else {
@@ -208,7 +202,7 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
             })
             .await
             {
-                Ok(Ok(png)) => frame_response(etag, Some(Bytes::from(png))),
+                Ok(Ok(png)) => image_response(etag, "image/png", Some(Bytes::from(png))),
                 error => {
                     eprintln!("Frame render failed: {error:?}");
                     StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -218,15 +212,56 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
     }
 }
 
+async fn serve_source(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !matches_api_key(&headers, &app.api_key)
+        && !headers
+            .typed_get::<Authorization<Basic>>()
+            .is_some_and(|auth| {
+                auth.username() == "frame"
+                    && bool::from(auth.password().as_bytes().ct_eq(app.api_key.as_bytes()))
+            })
+    {
+        return unauthorized(r#"Basic realm="frame source""#);
+    }
+
+    let photo = match &app.source {
+        Source::Album { current, .. } => current.borrow().clone(),
+        Source::Test(_) => None,
+    };
+    let Some(photo) = photo else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "no photo available").into_response();
+    };
+
+    let etag = format!("\"{:x}\"", photo.digest)
+        .parse()
+        .expect("a quoted hex digest is a valid ETag");
+    let bytes = (!unchanged(&headers.typed_get(), &etag)).then(|| photo.preview.clone());
+    image_response(etag, photo.content_type, bytes)
+}
+
+fn matches_api_key(headers: &HeaderMap, expected: &HeaderValue) -> bool {
+    headers
+        .get("x-api-key")
+        .is_some_and(|key| bool::from(key.as_bytes().ct_eq(expected.as_bytes())))
+}
+
+fn unauthorized(challenge: &'static str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, challenge)],
+    )
+        .into_response()
+}
+
 fn unchanged(condition: &Option<IfNoneMatch>, etag: &ETag) -> bool {
     condition
         .as_ref()
         .is_some_and(|condition| !condition.precondition_passes(etag))
 }
 
-fn frame_response(etag: ETag, png: Option<Bytes>) -> Response {
-    let mut response = match png {
-        Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+fn image_response(etag: ETag, content_type: &'static str, bytes: Option<Bytes>) -> Response {
+    let mut response = match bytes {
+        Some(bytes) => ([(header::CONTENT_TYPE, content_type)], bytes).into_response(),
         None => StatusCode::NOT_MODIFIED.into_response(),
     };
     response.headers_mut().typed_insert(etag);

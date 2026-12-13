@@ -134,3 +134,32 @@ script:
 The first successful download refreshes the panel once. Later polls for the same photo and settings should log HTTP `304` and leave the display alone. A `2min` polling interval shows each new photo within two minutes without repainting on unchanged polls. In test-card mode, expect black, white, red, green, blue, and yellow across the top from left to right, above an upright portrait.
 
 Test photo: NASA's public-domain portrait of Eileen Collins, via [scikit-image](https://scikit-image.org/docs/0.25.x/api/skimage.data.html#skimage.data.astronaut).
+
+## Show the source photo in Home Assistant
+
+`/source` serves the untouched Immich preview for the same photo as `/frame.png`. It accepts `X-API-Key` or HTTP Basic auth with username `frame` and `FRAME_API_KEY` as the password. Use HTTPS for the Home Assistant connection.
+
+To use a Home Assistant Template Image, add the URL to Home Assistant's `secrets.yaml`:
+
+```yaml
+epaper_source_url: "https://frame:YOUR_FRAME_API_KEY@immich-epaper.example.net/source"
+```
+
+Add this to `configuration.yaml`, or append the entry to an existing `template:` block:
+
+```yaml
+template:
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/1"
+    variables:
+      source_url: !secret epaper_source_url
+    image:
+      - name: Photo frame source
+        unique_id: photo_frame_source
+        url: "{{ source_url }}?refresh={{ as_timestamp(now()) | int }}"
+```
+
+The changing query value makes Home Assistant refetch the image. If you want to keep credentials out of URLs and Home Assistant URL error logs, configure a **Generic Camera** instead: use the HTTPS `/source` URL, select Basic authentication, and enter `frame` and `FRAME_API_KEY` in the username and password fields.

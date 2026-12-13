@@ -1,10 +1,11 @@
 use std::{io::Cursor, sync::Arc, time::Duration};
 
+use axum::body::Bytes;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
 use reqwest::{Client, Response, Url, header::HeaderValue, redirect::Policy};
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, digest::Output};
 use tokio::{sync::watch, task, time};
 use uuid::Uuid;
 
@@ -17,7 +18,9 @@ const MAX_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 pub struct Photo {
     id: Uuid,
     pub pixels: RgbImage,
-    pub digest: [u8; 32],
+    pub digest: Output<Sha256>,
+    pub preview: Bytes,
+    pub content_type: &'static str,
 }
 
 pub struct Immich {
@@ -136,10 +139,15 @@ impl Immich {
             .query(&[("size", "preview")])
             .send()
             .await?;
-        let bytes = bounded_body(response, MAX_PREVIEW_BYTES).await?;
+        let preview = Bytes::from(bounded_body(response, MAX_PREVIEW_BYTES).await?);
         task::spawn_blocking(move || {
-            let digest = Sha256::digest(&bytes).into();
-            let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+            let digest = Sha256::digest(&preview);
+            let mut reader =
+                ImageReader::new(Cursor::new(preview.clone())).with_guessed_format()?;
+            let content_type = reader
+                .format()
+                .ok_or("unknown preview image format")?
+                .to_mime_type();
             let mut limits = Limits::default();
             limits.max_image_width = Some(4096);
             limits.max_image_height = Some(4096);
@@ -154,6 +162,8 @@ impl Immich {
             Ok(Photo {
                 id,
                 digest,
+                preview,
+                content_type,
                 pixels: image.into_rgb8(),
             })
         })
@@ -184,4 +194,57 @@ async fn bounded_body(mut response: Response, limit: usize) -> AppResult<Vec<u8>
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body,
+        http::{Request, StatusCode, header},
+    };
+    use headers::{Authorization, HeaderMapExt};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::{Source, TEST_IMAGE, app, render};
+
+    #[tokio::test]
+    async fn source_serves_the_selected_preview_without_rendering() {
+        let preview = Bytes::from_static(TEST_IMAGE);
+        let photo = Photo {
+            id: Uuid::nil(),
+            pixels: RgbImage::new(1, 1),
+            digest: Sha256::digest(&preview),
+            preview,
+            content_type: "image/png",
+        };
+        let (_sender, current) = watch::channel(Some(Arc::new(photo)));
+        let app = app(
+            HeaderValue::from_static("test-key"),
+            Source::Album {
+                current,
+                profiles: render::load_profiles(None).unwrap(),
+            },
+        );
+
+        let mut request = Request::get("/source?refresh=1")
+            .body(body::Body::empty())
+            .unwrap();
+        let unauthorized = app
+            .clone()
+            .oneshot(Request::get("/source").body(body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        request
+            .headers_mut()
+            .typed_insert(Authorization::basic("frame", "test-key"));
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        let bytes = body::to_bytes(response.into_body(), TEST_IMAGE.len())
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), TEST_IMAGE);
+    }
 }
