@@ -25,6 +25,19 @@ PUID="$(id -u)" PGID="$(id -g)" docker compose up --build -d
 
 Compose publishes port `8080` and mounts `config/` read-only. `PUID` and `PGID` let the container read the owner-only file; you can also put those two values in a local `.env` for subsequent `docker compose up` runs.
 
+### Use the published image
+
+GitHub Actions publishes `ghcr.io/jetpacktuxedo/immich_epaper` for Linux AMD64 and ARM64. Pushes to `main` update `latest` and publish `sha-<commit>`. Publishing a GitHub release builds the release commit and publishes its tag (for example, `:v1.2.3`); `latest` still tracks `main`. Release tags must be Docker-compatible and can't be `latest` or start with `sha-`.
+
+To pull and run it with the same Compose configuration, use `:latest` or substitute a release tag:
+
+```sh
+IMMICH_EPAPER_IMAGE=ghcr.io/jetpacktuxedo/immich_epaper:latest \
+  PUID="$(id -u)" PGID="$(id -g)" docker compose up --pull always --no-build -d
+```
+
+GitHub initially makes new container packages private. For a private package, run `docker login ghcr.io` with a GitHub personal access token (classic) that has `read:packages` and access to the package. Public packages can be pulled without logging in.
+
 ### Run without Compose
 
 Save `secrets.json` in the project directory for a direct Docker run:

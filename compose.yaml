@@ -1,7 +1,7 @@
 services:
   immich-epaper:
     build: .
-    image: immich-epaper
+    image: "${IMMICH_EPAPER_IMAGE:-immich-epaper}"
     init: true
     restart: unless-stopped
     user: "${PUID:-65532}:${PGID:-65532}"
