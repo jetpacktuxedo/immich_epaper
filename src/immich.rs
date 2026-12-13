@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
 use reqwest::{Client, Response, Url, header::HeaderValue, redirect::Policy};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256, digest::Output};
 use tokio::{sync::watch, task, time};
 use uuid::Uuid;
@@ -35,6 +35,24 @@ struct Asset {
     id: Uuid,
     #[serde(rename = "type")]
     kind: String,
+}
+
+#[derive(Deserialize)]
+struct ServerVersion {
+    major: u32,
+    minor: u32,
+}
+
+fn random_search(album_id: Uuid, version: Option<ServerVersion>) -> Value {
+    let mut body = json!({ "size": CANDIDATES, "withExif": false, "withPeople": false });
+    // Older Immich versions may silently discard the structured filter.
+    if version.is_some_and(|version| (version.major, version.minor) >= (3, 2)) {
+        body["filter"] = json!({ "albumIds": { "any": [album_id] }, "type": { "eq": "IMAGE" } });
+    } else {
+        body["albumIds"] = json!([album_id]);
+        body["type"] = json!("IMAGE");
+    }
+    body
 }
 
 impl Immich {
@@ -82,6 +100,11 @@ impl Immich {
             let previous_id = current.borrow().as_ref().map(|photo| photo.id);
             match self.select(previous_id).await {
                 Ok(photo) => {
+                    if photo.is_none() {
+                        eprintln!(
+                            "Immich search returned no still images for the configured album"
+                        );
+                    }
                     current.send_replace(photo);
                 }
                 Err(error) => eprintln!("Immich rotation failed: {error}"),
@@ -99,16 +122,24 @@ impl Immich {
         url
     }
 
+    async fn server_version(&self) -> AppResult<ServerVersion> {
+        let response = self
+            .client
+            .get(self.url(&["server", "version"]))
+            .send()
+            .await?;
+        Ok(serde_json::from_slice(
+            &bounded_body(response, 4096).await?,
+        )?)
+    }
+
     async fn select(&self, previous_id: Option<Uuid>) -> AppResult<Option<Arc<Photo>>> {
-        // This is the same album-scoped API used by the ESPHome Immich component.
+        let version = self.server_version().await.ok();
         let search = self
             .client
             .post(self.url(&["search", "random"]))
             .header("x-api-key", self.api_key.clone())
-            .json(&json!({
-                "albumIds": [self.album_id], "type": "IMAGE", "size": CANDIDATES,
-                "withExif": false, "withPeople": false
-            }))
+            .json(&random_search(self.album_id, version))
             .send()
             .await?;
         let assets: Vec<Asset> =
@@ -207,6 +238,24 @@ mod tests {
 
     use super::*;
     use crate::{Source, TEST_IMAGE, app, render};
+
+    #[test]
+    fn random_search_filters_the_album_on_both_api_versions() {
+        let album_id = "10000000-0000-4000-8000-000000000001".parse().unwrap();
+        let modern = random_search(album_id, Some(ServerVersion { major: 3, minor: 2 }));
+        assert_eq!(
+            modern["filter"],
+            json!({ "albumIds": { "any": [album_id] }, "type": { "eq": "IMAGE" } })
+        );
+        assert!(modern.get("albumIds").is_none());
+
+        for version in [Some(ServerVersion { major: 3, minor: 1 }), None] {
+            let legacy = random_search(album_id, version);
+            assert_eq!(legacy["albumIds"], json!([album_id]));
+            assert_eq!(legacy["type"], "IMAGE");
+            assert!(legacy.get("filter").is_none());
+        }
+    }
 
     #[tokio::test]
     async fn source_serves_the_selected_preview_without_rendering() {

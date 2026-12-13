@@ -4,7 +4,20 @@ The service picks one photo from an Immich album and serves it as a panel-ready 
 
 ## Run with Immich
 
-Create an Immich API key with `asset.read` and `asset.view` permissions, using an account with access to the album. Generate a separate frame key with `openssl rand -hex 32`. For Docker Compose, create a `config/` directory and save these settings as `config/secrets.json`:
+### Immich account and permissions
+
+On Immich 3.2 or newer, share the album directly with the dedicated Immich user as a **Viewer**. A regular, non-admin account is sufficient. Create an API key while signed in as that user with these two permissions:
+
+| API key permission | Used for |
+| --- | --- |
+| `asset.read` | Finding still photos in the album |
+| `asset.view` | Downloading the selected photo's preview |
+
+No `album.read` API key permission is needed: the Viewer role on the album grants the account access. On older Immich versions, search may omit photos owned by another user, even in a shared album.
+
+### Configure the service
+
+Put the Immich key in `IMMICH_API_KEY` and generate a separate `FRAME_API_KEY` with `openssl rand -hex 32`. For Docker Compose, create a `config/` directory and save these settings as `config/secrets.json`:
 
 ```json
 {
