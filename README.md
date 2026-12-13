@@ -1,20 +1,59 @@
 # Immich e-paper frame service
 
-The first milestone serves a fixed, lossless 480×800 PNG at `/frame.png` to verify the ESPHome display path. The test card has six color swatches and a Floyd–Steinberg-dithered photo. No Immich configuration is needed yet.
+The service picks one photo from an Immich album and serves it as a panel-ready PNG at `/frame.png`. The device sends a separate `X-API-Key` and can request its own size, palette, and color adjustments. All devices use the same source photo until the next rotation.
 
-## Run the test server
+## Run with Immich
 
-On a Docker host reachable from the frame:
+Create an Immich API key with `asset.read` and `asset.view` permissions, using an account with access to the album. On a Docker host reachable from the frame:
 
 ```sh
 export FRAME_API_KEY="$(openssl rand -hex 32)"
+export IMMICH_URL='https://immich.example.net'  # base URL, without /api
+export IMMICH_ALBUM_ID='your-album-uuid'
+read -rs IMMICH_API_KEY && export IMMICH_API_KEY
 docker build -t immich-epaper .
-docker run --rm --init --name immich-epaper -p 8080:8080 -e FRAME_API_KEY immich-epaper
+docker run --rm --init --name immich-epaper -p 8080:8080 \
+  -e FRAME_API_KEY -e IMMICH_URL -e IMMICH_ALBUM_ID -e IMMICH_API_KEY immich-epaper
 ```
 
-Save the generated key as `epaper_frame_key` in your ESPHome `secrets.yaml`. Set `epaper_frame_url` to `http://<docker-host>:8080/frame.png` on your LAN, or use the HTTPS URL of your reverse proxy. The same key goes in the `X-API-Key` header when testing with `curl`.
+The service selects a photo immediately and then every 900 seconds (`ROTATION_INTERVAL_SECS` overrides this; pass it into the container). It fetches an Immich preview once per selection and renders in response to requests. A failed rotation leaves the last good photo available; an empty album or startup without a usable photo returns `503`. A restart selects a fresh photo.
 
-## Test the PhotoPainter
+Omit all three `IMMICH_*` variables to serve the original 480×800 test card on `/frame.png`.
+
+## Panel options
+
+The default `photopainter` profile renders 480×800 with the six Spectra E6 colors. Query parameters override the profile defaults:
+
+| Parameter | Values |
+| --- | --- |
+| `panel` | Profile name; defaults to `photopainter` |
+| `width`, `height` | 1–4096 pixels each, up to 2,000,000 pixels total |
+| `fit` | `cover` (center crop) or `contain` (center with light padding) |
+| `dither` | `floyd-steinberg` (default), `bayer`, or `none` (nearest palette color) |
+| `brightness` | Additive adjustment from −1 to 1; neutral is `0` |
+| `contrast`, `red_gain`, `green_gain`, `blue_gain` | Multipliers from 0 to 3; neutral is `1` |
+
+If photos look washed out, try `/frame.png?contrast=1.20` and compare it to `/frame.png` while the source photo is still selected. If greens also need a boost, try adding `&green_gain=1.10`.
+
+For another panel or persistent calibration defaults, mount a JSON file and pass its path as `PANEL_PROFILES_FILE` (e.g. `-v "$PWD/panels.json:/panels.json:ro" -e PANEL_PROFILES_FILE=/panels.json`). The file maps profile names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
+
+```json
+{
+  "monochrome": {
+    "settings": { "width": 800, "height": 600, "contrast": 1.2 },
+    "palette": [
+      { "output_rgb": [0, 0, 0] },
+      { "output_rgb": [255, 255, 255] }
+    ]
+  }
+}
+```
+
+Request `/frame.png?panel=monochrome` to use it. An entry named `photopainter` replaces the built-in profile.
+
+## Configure the PhotoPainter
+
+Save the frame key as `epaper_frame_key` in ESPHome `secrets.yaml`. Set `epaper_frame_url` to `http://<docker-host>:8080/frame.png` on your LAN, or the HTTPS URL of your reverse proxy. To tune the image, add query parameters to this URL. The same key goes in the `X-API-Key` header if you fetch the image with `curl`.
 
 In the existing ESPHome config, remove the `immich` block, its `external_components` entry, and the `photo_ready` global. Replace `image` and `script` with the following. Keep `wifi.on_connect` and the interval calling `show_next`, and keep the existing display lambda, `rotation: 270°`, and `update_interval: never`.
 
@@ -54,6 +93,6 @@ script:
       - delay: 45s
 ```
 
-The first successful download should refresh the panel once. Expect black, white, red, green, blue, and yellow across the top from left to right, above an upright portrait. Later polls should log HTTP `304` and leave the display alone. Temporarily shorten the polling interval to `2min` to check this without waiting 15 minutes.
+The first successful download refreshes the panel once. Later polls for the same photo and settings should log HTTP `304` and leave the display alone. A `2min` polling interval shows each new photo within two minutes without repainting on unchanged polls. In test-card mode, expect black, white, red, green, blue, and yellow across the top from left to right, above an upright portrait.
 
 Test photo: NASA's public-domain portrait of Eileen Collins, via [scikit-image](https://scikit-image.org/docs/0.25.x/api/skimage.data.html#skimage.data.astronaut).
