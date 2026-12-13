@@ -1,4 +1,4 @@
-use std::{env, io::Cursor, sync::Arc, time::Duration};
+use std::{io::Cursor, sync::Arc, time::Duration};
 
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
 use reqwest::{Client, Response, Url, header::HeaderValue, redirect::Policy};
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use tokio::{sync::watch, task, time};
 use uuid::Uuid;
 
-use crate::{AppResult, api_key, setting};
+use crate::{AppResult, Config, api_key};
 
 const CANDIDATES: usize = 5;
 const MAX_SEARCH_BYTES: usize = 512 * 1024;
@@ -35,13 +35,15 @@ struct Asset {
 }
 
 impl Immich {
-    pub fn from_env() -> AppResult<Option<Self>> {
-        let required = ["IMMICH_URL", "IMMICH_ALBUM_ID", "IMMICH_API_KEY"];
-        if required.iter().all(|name| env::var_os(name).is_none()) {
+    pub fn from_config(config: &Config) -> AppResult<Option<Self>> {
+        let url = config.immich_url.as_deref();
+        let album_id = config.immich_album_id.as_deref();
+        let key = config.immich_api_key.as_deref();
+        if (url, album_id, key) == (None, None, None) {
             return Ok(None);
         }
 
-        let base = Url::parse(&setting("IMMICH_URL")?)?;
+        let base = Url::parse(url.ok_or("IMMICH_URL is required")?)?;
         if !matches!(base.scheme(), "http" | "https")
             || !base.username().is_empty()
             || base.password().is_some()
@@ -53,13 +55,14 @@ impl Immich {
                     .into(),
             );
         }
-        let album_id = setting("IMMICH_ALBUM_ID")?
+        let album_id = album_id
+            .ok_or("IMMICH_ALBUM_ID is required")?
             .parse()
             .map_err(|_| "IMMICH_ALBUM_ID must be a UUID")?;
         Ok(Some(Self {
             base,
             album_id,
-            api_key: api_key("IMMICH_API_KEY")?,
+            api_key: api_key("IMMICH_API_KEY", key.ok_or("IMMICH_API_KEY is required")?)?,
             client: Client::builder()
                 .connect_timeout(Duration::from_secs(3))
                 .timeout(Duration::from_secs(8))

@@ -1,10 +1,10 @@
-use std::{collections::HashMap, env, fs};
+use std::{collections::HashMap, fs::File, path::Path};
 
 use image::imageops::{self, ColorMap, FilterType};
 use image::{ExtendedColorType, ImageEncoder, ImageResult, Rgb, RgbImage, codecs::png::PngEncoder};
 use serde::{Deserialize, Serialize};
 
-use crate::{AppResult, setting};
+use crate::AppResult;
 
 const DEFAULT_PANEL: &str = "photopainter";
 
@@ -166,9 +166,9 @@ impl ColorMap for Palette {
     }
 }
 
-pub fn load_profiles() -> AppResult<Profiles> {
-    let mut profiles: Profiles = if env::var_os("PANEL_PROFILES_FILE").is_some() {
-        serde_json::from_reader(fs::File::open(setting("PANEL_PROFILES_FILE")?)?)?
+pub fn load_profiles(path: Option<&Path>) -> AppResult<Profiles> {
+    let mut profiles: Profiles = if let Some(path) = path {
+        serde_json::from_reader(File::open(path)?)?
     } else {
         Profiles::new()
     };

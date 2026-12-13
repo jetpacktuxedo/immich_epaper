@@ -1,7 +1,7 @@
 mod immich;
 mod render;
 
-use std::{env, error::Error, sync::Arc, time::Duration};
+use std::{env, error::Error, fs::File, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -12,6 +12,7 @@ use axum::{
     routing::get,
 };
 use headers::{ETag, HeaderMapExt, IfNoneMatch};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -27,6 +28,45 @@ const TEST_IMAGE: &[u8] = include_bytes!("../assets/photopainter-test.png");
 // Change this when the same photo, palette, and settings would render differently.
 const RENDER_VERSION: &[u8] = b"epaper-v1";
 type AppResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+struct Config {
+    frame_api_key: String,
+    immich_url: Option<String>,
+    immich_album_id: Option<String>,
+    immich_api_key: Option<String>,
+    rotation_interval_secs: Option<u32>,
+    panel_profiles_file: Option<PathBuf>,
+}
+
+impl Config {
+    fn load() -> AppResult<Self> {
+        let path = "secrets.json";
+        match File::open(path) {
+            Ok(file) => serde_json::from_reader(file).map_err(|error| {
+                format!(
+                    "{path}: invalid configuration at line {}, column {}",
+                    error.line(),
+                    error.column()
+                )
+                .into()
+            }),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self {
+                frame_api_key: env_setting("FRAME_API_KEY")?.ok_or("FRAME_API_KEY is required")?,
+                immich_url: env_setting("IMMICH_URL")?,
+                immich_album_id: env_setting("IMMICH_ALBUM_ID")?,
+                immich_api_key: env_setting("IMMICH_API_KEY")?,
+                rotation_interval_secs: env_setting("ROTATION_INTERVAL_SECS")?
+                    .map(|seconds| seconds.parse())
+                    .transpose()
+                    .map_err(|_| "ROTATION_INTERVAL_SECS must be a positive integer")?,
+                panel_profiles_file: env::var_os("PANEL_PROFILES_FILE").map(PathBuf::from),
+            }),
+            Err(error) => Err(format!("{path}: {error}").into()),
+        }
+    }
+}
 
 enum Source {
     Test(ETag),
@@ -44,16 +84,12 @@ struct App {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> AppResult<()> {
-    let frame_key = api_key("FRAME_API_KEY")?;
+    let config = Config::load()?;
+    let frame_key = api_key("FRAME_API_KEY", &config.frame_api_key)?;
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
-    let source = if let Some(immich) = Immich::from_env()? {
-        let profiles = render::load_profiles()?;
-        let seconds: u32 = match env::var_os("ROTATION_INTERVAL_SECS") {
-            Some(_) => setting("ROTATION_INTERVAL_SECS")?
-                .parse()
-                .map_err(|_| "ROTATION_INTERVAL_SECS must be a positive integer")?,
-            None => 900,
-        };
+    let source = if let Some(immich) = Immich::from_config(&config)? {
+        let profiles = render::load_profiles(config.panel_profiles_file.as_deref())?;
+        let seconds = config.rotation_interval_secs.unwrap_or(900);
         if seconds == 0 {
             return Err("ROTATION_INTERVAL_SECS must be a positive integer".into());
         }
@@ -72,16 +108,19 @@ async fn main() -> AppResult<()> {
     Ok(())
 }
 
-fn setting(name: &str) -> AppResult<String> {
-    env::var(name).map_err(|error| format!("{name}: {error}").into())
+fn env_setting(name: &str) -> AppResult<Option<String>> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8").into()),
+    }
 }
 
-fn api_key(name: &str) -> AppResult<HeaderValue> {
-    let key = setting(name)?;
+fn api_key(name: &str, key: &str) -> AppResult<HeaderValue> {
     if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(format!("{name} must be a non-empty ASCII key without whitespace").into());
     }
-    let mut header = HeaderValue::from_str(&key)?;
+    let mut header = HeaderValue::from_str(key)?;
     header.set_sensitive(true);
     Ok(header)
 }
@@ -204,6 +243,13 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    #[test]
+    fn secrets_file_supports_test_mode_with_just_a_frame_key() {
+        let config: Config = serde_json::from_str(r#"{"FRAME_API_KEY":"test-key"}"#).unwrap();
+        assert_eq!(config.frame_api_key, "test-key");
+        assert!(Immich::from_config(&config).unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn frame_requires_a_key_even_when_the_etag_matches() {

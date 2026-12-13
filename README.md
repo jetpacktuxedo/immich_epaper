@@ -4,21 +4,34 @@ The service picks one photo from an Immich album and serves it as a panel-ready 
 
 ## Run with Immich
 
-Create an Immich API key with `asset.read` and `asset.view` permissions, using an account with access to the album. On a Docker host reachable from the frame:
+Create an Immich API key with `asset.read` and `asset.view` permissions, using an account with access to the album. Generate a separate frame key with `openssl rand -hex 32`. Save your settings as `secrets.json` in the project directory:
 
-```sh
-export FRAME_API_KEY="$(openssl rand -hex 32)"
-export IMMICH_URL='https://immich.example.net'  # base URL, without /api
-export IMMICH_ALBUM_ID='your-album-uuid'
-read -rs IMMICH_API_KEY && export IMMICH_API_KEY
-docker build -t immich-epaper .
-docker run --rm --init --name immich-epaper -p 8080:8080 \
-  -e FRAME_API_KEY -e IMMICH_URL -e IMMICH_ALBUM_ID -e IMMICH_API_KEY immich-epaper
+```json
+{
+  "FRAME_API_KEY": "your-generated-frame-key",
+  "IMMICH_URL": "https://immich.example.net",
+  "IMMICH_ALBUM_ID": "your-album-uuid",
+  "IMMICH_API_KEY": "your-immich-api-key",
+  "ROTATION_INTERVAL_SECS": 900
+}
 ```
 
-The service selects a photo immediately and then every 900 seconds (`ROTATION_INTERVAL_SECS` overrides this; pass it into the container). It fetches an Immich preview once per selection and renders in response to requests. A failed rotation leaves the last good photo available; an empty album or startup without a usable photo returns `503`. A restart selects a fresh photo.
+Use the Immich base URL without `/api`. On a Docker host reachable from the frame:
 
-Omit all three `IMMICH_*` variables to serve the original 480×800 test card on `/frame.png`.
+```sh
+chmod 600 secrets.json
+docker build -t immich-epaper .
+docker run --rm --init --name immich-epaper -p 8080:8080 \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$PWD/secrets.json,target=/secrets.json,readonly" \
+  immich-epaper
+```
+
+The file is excluded from Git and the Docker build context. The service reads it at startup and uses environment variables only when the file is absent.
+
+The service selects a photo immediately and then every 900 seconds by default. It fetches an Immich preview once per selection and renders in response to requests. A failed rotation leaves the last good photo available; an empty album or startup without a usable photo returns `503`. A restart selects a fresh photo.
+
+Omit all three `IMMICH_*` settings to serve the original 480×800 test card on `/frame.png`.
 
 ## Panel options
 
@@ -35,7 +48,7 @@ The default `photopainter` profile renders 480×800 with the six Spectra E6 colo
 
 If photos look washed out, try `/frame.png?contrast=1.20` and compare it to `/frame.png` while the source photo is still selected. If greens also need a boost, try adding `&green_gain=1.10`.
 
-For another panel or persistent calibration defaults, mount a JSON file and pass its path as `PANEL_PROFILES_FILE` (e.g. `-v "$PWD/panels.json:/panels.json:ro" -e PANEL_PROFILES_FILE=/panels.json`). The file maps profile names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
+For another panel or persistent calibration defaults, mount a profiles JSON file (e.g. `-v "$PWD/panels.json:/panels.json:ro"`) and add `"PANEL_PROFILES_FILE": "/panels.json"` to `secrets.json`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
 
 ```json
 {
