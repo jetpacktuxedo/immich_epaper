@@ -1,0 +1,17 @@
+services:
+  immich-epaper:
+    build: .
+    image: immich-epaper
+    init: true
+    restart: unless-stopped
+    user: "${PUID:-65532}:${PGID:-65532}"
+    working_dir: /config
+    ports:
+      - "8080:8080"
+    volumes:
+      - type: bind
+        source: ./config
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false

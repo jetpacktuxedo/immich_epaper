@@ -1,4 +1,5 @@
 /target/
+/config/
 .env
 /secrets.json
 /secrets.yaml

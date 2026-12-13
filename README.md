@@ -4,7 +4,7 @@ The service picks one photo from an Immich album and serves it as a panel-ready 
 
 ## Run with Immich
 
-Create an Immich API key with `asset.read` and `asset.view` permissions, using an account with access to the album. Generate a separate frame key with `openssl rand -hex 32`. Save your settings as `secrets.json` in the project directory:
+Create an Immich API key with `asset.read` and `asset.view` permissions, using an account with access to the album. Generate a separate frame key with `openssl rand -hex 32`. For Docker Compose, create a `config/` directory and save these settings as `config/secrets.json`:
 
 ```json
 {
@@ -19,6 +19,17 @@ Create an Immich API key with `asset.read` and `asset.view` permissions, using a
 Use the Immich base URL without `/api`. On a Docker host reachable from the frame:
 
 ```sh
+chmod 600 config/secrets.json
+PUID="$(id -u)" PGID="$(id -g)" docker compose up --build -d
+```
+
+Compose publishes port `8080` and mounts `config/` read-only. `PUID` and `PGID` let the container read the owner-only file; you can also put those two values in a local `.env` for subsequent `docker compose up` runs.
+
+### Run without Compose
+
+Save `secrets.json` in the project directory for a direct Docker run:
+
+```sh
 chmod 600 secrets.json
 docker build -t immich-epaper .
 docker run --rm --init --name immich-epaper -p 8080:8080 \
@@ -27,7 +38,7 @@ docker run --rm --init --name immich-epaper -p 8080:8080 \
   immich-epaper
 ```
 
-The file is excluded from Git and the Docker build context. The service reads it at startup and uses environment variables only when the file is absent.
+Both locations are excluded from Git and the Docker build context. The service reads `secrets.json` at startup and uses environment variables only when the file is absent.
 
 The service selects a photo immediately and then every 900 seconds by default. It fetches an Immich preview once per selection and renders in response to requests. A failed rotation leaves the last good photo available; an empty album or startup without a usable photo returns `503`. A restart selects a fresh photo.
 
@@ -49,7 +60,7 @@ The default `photopainter` profile renders 480×800 with the six Spectra E6 colo
 
 If colors look faded, try `/frame.png?saturation=1.25` and compare it to `/frame.png` while the source photo is still selected. Saturation is applied before dithering, so it changes how much colored ink the render uses. Add `"saturation": 1.25` to a panel profile’s `settings` once you find a value you like.
 
-For another panel or persistent calibration defaults, mount a profiles JSON file (e.g. `-v "$PWD/panels.json:/panels.json:ro"`) and add `"PANEL_PROFILES_FILE": "/panels.json"` to `secrets.json`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
+For another panel or persistent calibration defaults, put `panels.json` beside `secrets.json` and add `"PANEL_PROFILES_FILE": "panels.json"` to `secrets.json`. Compose mounts it with the rest of `config/`; for a direct Docker run, add `-v "$PWD/panels.json:/panels.json:ro"`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
 
 ```json
 {
