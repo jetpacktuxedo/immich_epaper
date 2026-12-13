@@ -34,6 +34,7 @@ pub struct Settings {
     dither: Dither,
     brightness: f32,
     contrast: f32,
+    saturation: f32,
     red_gain: f32,
     green_gain: f32,
     blue_gain: f32,
@@ -48,6 +49,7 @@ impl Default for Settings {
             dither: Dither::FloydSteinberg,
             brightness: 0.0,
             contrast: 1.0,
+            saturation: 1.0,
             red_gain: 1.0,
             green_gain: 1.0,
             blue_gain: 1.0,
@@ -68,6 +70,7 @@ impl Settings {
         }
         if [
             self.contrast,
+            self.saturation,
             self.red_gain,
             self.green_gain,
             self.blue_gain,
@@ -75,7 +78,7 @@ impl Settings {
         .into_iter()
         .any(|value| !(0.0..=3.0).contains(&value))
         {
-            return Err("contrast and RGB gains must be between 0 and 3");
+            return Err("contrast, saturation, and RGB gains must be between 0 and 3");
         }
         Ok(self)
     }
@@ -91,6 +94,7 @@ pub struct RequestOptions {
     dither: Option<Dither>,
     brightness: Option<f32>,
     contrast: Option<f32>,
+    saturation: Option<f32>,
     red_gain: Option<f32>,
     green_gain: Option<f32>,
     blue_gain: Option<f32>,
@@ -109,6 +113,7 @@ impl RequestOptions {
             dither: self.dither.unwrap_or(default.dither),
             brightness: self.brightness.unwrap_or(default.brightness),
             contrast: self.contrast.unwrap_or(default.contrast),
+            saturation: self.saturation.unwrap_or(default.saturation),
             red_gain: self.red_gain.unwrap_or(default.red_gain),
             green_gain: self.green_gain.unwrap_or(default.green_gain),
             blue_gain: self.blue_gain.unwrap_or(default.blue_gain),
@@ -208,12 +213,18 @@ pub fn load_profiles(path: Option<&Path>) -> AppResult<Profiles> {
 pub fn png(source: &RgbImage, settings: Settings, palette: &Palette) -> ImageResult<Vec<u8>> {
     let mut image = resize(source, settings);
     let gains = [settings.red_gain, settings.green_gain, settings.blue_gain];
+    let saturation_delta = settings.saturation - 1.0;
     for pixel in image.pixels_mut() {
-        for (channel, gain) in pixel.0.iter_mut().zip(gains) {
-            let value = f32::from(*channel) / 255.0;
-            let corrected = ((value - 0.5) * settings.contrast + 0.5 + settings.brightness) * gain;
-            *channel = (corrected.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
+        let corrected = std::array::from_fn(|i| {
+            let value = f32::from(pixel[i]) / 255.0;
+            ((value - 0.5) * settings.contrast + 0.5 + settings.brightness) * gains[i]
+        });
+        let [red, green, blue] = corrected;
+        let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        pixel.0 = corrected.map(|channel| {
+            let saturated = channel + saturation_delta * (channel - luma);
+            (saturated.clamp(0.0, 1.0) * 255.0).round() as u8
+        });
     }
     match settings.dither {
         Dither::FloydSteinberg if image.width() > 1 => imageops::dither(&mut image, palette),
@@ -290,6 +301,23 @@ fn resize(source: &RgbImage, settings: Settings) -> RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturation_boosts_ink_selection_without_tinting_gray() {
+        let source = RgbImage::from_raw(2, 1, vec![124, 100, 100, 190, 190, 190]).unwrap();
+        let profiles = load_profiles(None).unwrap();
+        for (query, color) in [
+            ("width=2&height=1&dither=none", [0, 0, 0]),
+            ("width=2&height=1&dither=none&saturation=1.25", [255, 0, 0]),
+        ] {
+            let request: RequestOptions = serde_urlencoded::from_str(query).unwrap();
+            let (settings, palette) = request.resolve(&profiles).unwrap();
+            let bytes = png(&source, settings, palette).unwrap();
+            let frame = image::load_from_memory(&bytes).unwrap().into_rgb8();
+            assert_eq!(frame.get_pixel(0, 0), &Rgb(color));
+            assert_eq!(frame.get_pixel(1, 0), &Rgb([255; 3]));
+        }
+    }
 
     #[test]
     fn padded_frame_uses_driver_colors_after_matching() {

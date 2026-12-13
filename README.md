@@ -45,8 +45,9 @@ The default `photopainter` profile renders 480×800 with the six Spectra E6 colo
 | `dither` | `floyd-steinberg` (default), `bayer`, or `none` (nearest palette color) |
 | `brightness` | Additive adjustment from −1 to 1; neutral is `0` |
 | `contrast`, `red_gain`, `green_gain`, `blue_gain` | Multipliers from 0 to 3; neutral is `1` |
+| `saturation` | Color intensity multiplier from 0 to 3; `1` is neutral and `0` removes color before palette matching |
 
-If photos look washed out, try `/frame.png?contrast=1.20` and compare it to `/frame.png` while the source photo is still selected. If greens also need a boost, try adding `&green_gain=1.10`.
+If colors look faded, try `/frame.png?saturation=1.25` and compare it to `/frame.png` while the source photo is still selected. Saturation is applied before dithering, so it changes how much colored ink the render uses. Add `"saturation": 1.25` to a panel profile’s `settings` once you find a value you like.
 
 For another panel or persistent calibration defaults, mount a profiles JSON file (e.g. `-v "$PWD/panels.json:/panels.json:ro"`) and add `"PANEL_PROFILES_FILE": "/panels.json"` to `secrets.json`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
 
