@@ -109,7 +109,7 @@ impl Immich {
         let schedule = match Schedule::from_str(&cron_expr) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("Invalid cron expression {cron_expr}: {e}");
+        log_err!("Invalid cron expression {cron_expr}: {e}");
                 return;
             }
         };
@@ -144,13 +144,11 @@ impl Immich {
         match self.select(previous_id).await {
             Ok(photo) => {
                 if photo.is_none() {
-                    eprintln!(
-                        "Immich search returned no still images for the configured album"
-                    );
+                    log_err!("Immich search returned no still images for the configured album");
                 }
                 current.send_replace(photo);
             }
-            Err(error) => eprintln!("Immich rotation failed: {error}"),
+            Err(error) => log_err!("Immich rotation failed: {error}"),
         }
         Ok(())
     }

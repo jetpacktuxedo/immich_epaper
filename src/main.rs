@@ -1,7 +1,10 @@
+#[macro_use]
+mod logger;
 mod immich;
 mod render;
 
 use std::{env, error::Error, fs::File, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
+use chrono::Local;
 
 use axum::{
     Router,
@@ -109,7 +112,7 @@ async fn main() -> AppResult<()> {
         Source::Test(_) => "test card",
         Source::Album { .. } => "Immich album",
     };
-    eprintln!("Serving /frame.png on {} ({mode})", listener.local_addr()?);
+    log_info!("Serving /frame.png on {} ({mode})", listener.local_addr()?);
     axum::serve(listener, app(frame_key, source)).await?;
     Ok(())
 }
@@ -210,7 +213,7 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
             {
                 Ok(Ok(png)) => image_response(etag, "image/png", Some(Bytes::from(png))),
                 error => {
-                    eprintln!("Frame render failed: {error:?}");
+                    log_err!("Frame render failed: {error:?}");
                     StatusCode::INTERNAL_SERVER_ERROR.into_response()
                 }
             }
