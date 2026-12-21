@@ -96,16 +96,17 @@ impl Immich {
     }
 
     pub async fn rotate(self, interval: Duration, current: watch::Sender<Option<Arc<Photo>>>) {
+        let _ = self.perform_rotation(current.clone()).await;
         let mut ticks = time::interval(interval);
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         loop {
             ticks.tick().await;
-            let _ = self.perform_rotation(current).await;
+            let _ = self.perform_rotation(current.clone()).await;
         }
     }
 
     pub async fn run_cron_rotation(self, cron_expr: String, current: watch::Sender<Option<Arc<Photo>>>) {
-        let schedule = match Schedule::from_str(cron_expr) {
+        let schedule = match Schedule::from_str(&cron_expr) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("Invalid cron expression {cron_expr}: {e}");
@@ -114,34 +115,27 @@ impl Immich {
         };
 
         // Pull an initial image immediately on startup
-        let _ = self.perform_rotation(current).await;
+        let _ = self.perform_rotation(current.clone()).await;
 
         loop {
             let now = Local::now();
-            let mut next_tick = None;
-            
-            for tick in schedule.iter(now) {
-                if tick > now {
-                    next_tick = Some(tick);
-                    break;
+            let next_tick = schedule.upcoming(Local).next();
+
+            match next_tick {
+                Some(tick) => {
+                    let duration = tick.signed_duration_since(now).to_std().unwrap_or(Duration::from_secs(0));
+                    if duration.as_secs() <= 0 {
+                        time::sleep(Duration::from_millis(1000)).await;
+                    } else {
+                        time::sleep(duration).await;
+                    }
+                }
+                None => {
+                    time::sleep(Duration::from_secs(60)).await;
                 }
             }
 
-            if let Some(tick) = next_tick {
-                let duration = tick.signed_duration_since(now).to_std().unwrap_or(Duration::from_secs(0));
-                if duration.as_secs() == 0 {
-                    // If the tick is now, we should wait a bit to avoid immediate re-triggering
-                    // or just sleep for a very short time.
-                    time::sleep(Duration::from_millis(1000)).await;
-                } else {
-                    time::sleep(duration).await;
-                }
-            } else {
-                // This should not happen with a valid cron expression and a future tick
-                time::sleep(Duration::from_secs(60)).await;
-            }
-
-            let _ = self.perform_rotation(current).await;
+            let _ = self.perform_rotation(current.clone()).await;
         }
     }
 

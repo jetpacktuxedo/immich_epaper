@@ -62,7 +62,7 @@ impl Config {
                     .map(|seconds| seconds.parse())
                     .transpose()
                     .map_err(|_| "ROTATION_INTERVAL_SECS must be a positive integer")?,
-                rotation_cron: env_setting("ROTATION_CRON"),
+                rotation_cron: env_setting("ROTATION_CRON")?,
                 panel_profiles_file: env::var_os("PANEL_PROFILES_FILE").map(PathBuf::from),
             }),
             Err(error) => Err(format!("{path}: {error}").into()),
