@@ -37,6 +37,7 @@ struct Config {
     immich_album_id: Option<String>,
     immich_api_key: Option<String>,
     rotation_interval_secs: Option<u32>,
+    rotation_cron: Option<String>,
     panel_profiles_file: Option<PathBuf>,
 }
 
@@ -61,6 +62,7 @@ impl Config {
                     .map(|seconds| seconds.parse())
                     .transpose()
                     .map_err(|_| "ROTATION_INTERVAL_SECS must be a positive integer")?,
+                rotation_cron: env_setting("ROTATION_CRON"),
                 panel_profiles_file: env::var_os("PANEL_PROFILES_FILE").map(PathBuf::from),
             }),
             Err(error) => Err(format!("{path}: {error}").into()),
@@ -89,12 +91,16 @@ async fn main() -> AppResult<()> {
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
     let source = if let Some(immich) = Immich::from_config(&config)? {
         let profiles = render::load_profiles(config.panel_profiles_file.as_deref())?;
-        let seconds = config.rotation_interval_secs.unwrap_or(900);
-        if seconds == 0 {
-            return Err("ROTATION_INTERVAL_SECS must be a positive integer".into());
-        }
         let (sender, current) = watch::channel(None);
-        tokio::spawn(immich.rotate(Duration::from_secs(u64::from(seconds)), sender));
+        if let Some(cron_expr) = &config.rotation_cron {
+            tokio::spawn(immich.run_cron_rotation(cron_expr.clone(), sender));
+        } else {
+            let seconds = config.rotation_interval_secs.unwrap_or(900);
+            if seconds == 0 {
+                return Err("ROTATION_INTERVAL_SECS must be a positive integer".into());
+            }
+            tokio::spawn(immich.rotate(Duration::from_secs(u64::from(seconds)), sender));
+        }
         Source::Album { current, profiles }
     } else {
         test_source()

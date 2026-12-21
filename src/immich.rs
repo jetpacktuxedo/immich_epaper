@@ -1,5 +1,5 @@
 use std::{io::Cursor, sync::Arc, time::Duration};
-
+ 
 use axum::body::Bytes;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
 use reqwest::{Client, Response, Url, header::HeaderValue, redirect::Policy};
@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256, digest::Output};
 use tokio::{sync::watch, task, time};
 use uuid::Uuid;
-
+use chrono::Local;
+use cron::Schedule;
+use std::str::FromStr;
+ 
 use crate::{AppResult, Config, api_key};
 
 const CANDIDATES: usize = 5;
@@ -97,19 +100,65 @@ impl Immich {
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         loop {
             ticks.tick().await;
-            let previous_id = current.borrow().as_ref().map(|photo| photo.id);
-            match self.select(previous_id).await {
-                Ok(photo) => {
-                    if photo.is_none() {
-                        eprintln!(
-                            "Immich search returned no still images for the configured album"
-                        );
-                    }
-                    current.send_replace(photo);
-                }
-                Err(error) => eprintln!("Immich rotation failed: {error}"),
-            }
+            let _ = self.perform_rotation(current).await;
         }
+    }
+
+    pub async fn run_cron_rotation(self, cron_expr: String, current: watch::Sender<Option<Arc<Photo>>>) {
+        let schedule = match Schedule::from_str(cron_expr) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Invalid cron expression {cron_expr}: {e}");
+                return;
+            }
+        };
+
+        // Pull an initial image immediately on startup
+        let _ = self.perform_rotation(current).await;
+
+        loop {
+            let now = Local::now();
+            let mut next_tick = None;
+            
+            for tick in schedule.iter(now) {
+                if tick > now {
+                    next_tick = Some(tick);
+                    break;
+                }
+            }
+
+            if let Some(tick) = next_tick {
+                let duration = tick.signed_duration_since(now).to_std().unwrap_or(Duration::from_secs(0));
+                if duration.as_secs() == 0 {
+                    // If the tick is now, we should wait a bit to avoid immediate re-triggering
+                    // or just sleep for a very short time.
+                    time::sleep(Duration::from_millis(1000)).await;
+                } else {
+                    time::sleep(duration).await;
+                }
+            } else {
+                // This should not happen with a valid cron expression and a future tick
+                time::sleep(Duration::from_secs(60)).await;
+            }
+
+            let _ = self.perform_rotation(current).await;
+        }
+    }
+
+    async fn perform_rotation(&self, current: watch::Sender<Option<Arc<Photo>>>) -> AppResult<()> {
+        let previous_id = current.borrow().as_ref().map(|photo| photo.id);
+        match self.select(previous_id).await {
+            Ok(photo) => {
+                if photo.is_none() {
+                    eprintln!(
+                        "Immich search returned no still images for the configured album"
+                    );
+                }
+                current.send_replace(photo);
+            }
+            Err(error) => eprintln!("Immich rotation failed: {error}"),
+        }
+        Ok(())
     }
 
     fn url(&self, segments: &[&str]) -> Url {

@@ -16,6 +16,8 @@ sha2 = "0.10"
 subtle = "2.6"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["serde"] }
+cron = "0.12"
+chrono = "0.4"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
