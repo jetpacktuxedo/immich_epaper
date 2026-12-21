@@ -176,3 +176,14 @@ template:
 ```
 
 The changing query value makes Home Assistant refetch the image. If you want to keep credentials out of URLs and Home Assistant URL error logs, configure a **Generic Camera** instead: use the HTTPS `/source` URL, select Basic authentication, and enter `frame` and `FRAME_API_KEY` in the username and password fields.
+
+## Cron Rotation
+
+If you prefer using a cron expression instead of a simple interval, use `ROTATION_CRON`.
+
+**Note**: The `cron` crate used here requires a **6-field** expression (seconds, minutes, hours, day of month, month, day of week).
+
+Standard 5-field cron expressions (like `0 12 * * *`) will fail.
+
+Example for running every day at noon and midnight:
+`0 0 0,12 * * *`
