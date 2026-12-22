@@ -145,6 +145,7 @@ fn test_source() -> Source {
 fn app(api_key: HeaderValue, source: Source) -> Router {
     Router::new()
         .route("/frame.png", get(serve_frame))
+        .route("/compare.png", get(serve_compare))
         .route("/source", get(serve_source))
         .with_state(Arc::new(App {
             api_key,
@@ -154,6 +155,19 @@ fn app(api_key: HeaderValue, source: Source) -> Router {
 }
 
 async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
+    render_request(app, uri, headers, false).await
+}
+
+async fn serve_compare(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
+    render_request(app, uri, headers, true).await
+}
+
+async fn render_request(
+    app: Arc<App>,
+    uri: Uri,
+    headers: HeaderMap,
+    compare: bool,
+) -> Response {
     if !matches_api_key(&headers, &app.api_key) {
         return unauthorized(r#"ApiKey realm="frame""#);
     }
@@ -165,19 +179,26 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
             image_response(etag.clone(), "image/png", png)
         }
         Source::Album { current, profiles } => {
-            let options: RequestOptions =
-                match serde_urlencoded::from_str(uri.query().unwrap_or_default()) {
-                    Ok(options) => options,
-                    Err(error) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            format!("invalid frame options: {error}"),
-                        )
-                            .into_response();
-                    }
-                };
-            let (settings, palette) = match options.resolve(profiles) {
-                Ok(resolved) => resolved,
+            let query = uri.query().unwrap_or_default();
+            let variants = if compare {
+                render::RequestOptions::resolve_variants(query, profiles).map(|variants| {
+                    variants
+                        .into_iter()
+                        .map(|(settings, palette)| (settings, palette.clone()))
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                serde_urlencoded::from_str::<RequestOptions>(query)
+                    .map_err(|error| format!("invalid frame options: {error}"))
+                    .and_then(|options| {
+                        options
+                            .resolve(profiles)
+                            .map(|(settings, palette)| vec![(settings, palette.clone())])
+                            .map_err(str::to_owned)
+                    })
+            };
+            let variants = match variants {
+                Ok(variants) => variants,
                 Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
             };
             let Some(photo) = current.borrow().clone() else {
@@ -187,7 +208,7 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
             digest.update(RENDER_VERSION);
             digest.update(photo.digest);
             digest.update(
-                serde_json::to_vec(&(settings, palette)).expect("validated settings serialize"),
+                serde_json::to_vec(&(compare, &variants)).expect("validated settings serialize"),
             );
             let etag = format!("W/\"{:x}\"", digest.finalize())
                 .parse()
@@ -204,10 +225,9 @@ async fn serve_frame(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) 
                 )
                     .into_response();
             };
-            let palette = palette.clone();
             match task::spawn_blocking(move || {
                 let _permit = permit;
-                render::png(&photo.pixels, settings, &palette)
+                render::comparison(&photo.pixels, &variants)
             })
             .await
             {

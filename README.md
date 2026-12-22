@@ -107,6 +107,19 @@ The default `photopainter` profile renders 480×800 with the six Spectra E6 colo
 
 If colors look faded or shadows look crushed, try `/frame.png?gamma=0.85` and compare it to `/frame.png` while the source photo is still selected; `0.8`–`0.9` is the useful range. Gamma lifts shadows and midtones without blowing out highlights, unlike additive `brightness`. For more color, try `saturation=1.25`. Both are applied before dithering, so they change how much colored ink the render uses. Add the values you like to a panel profile’s `settings`.
 
+### Compare settings on the panel
+
+To judge settings on the actual panel instead of a monitor, request `/compare.png`. It takes the same parameters as `/frame.png`, but any parameter may be a comma-separated list with one value per row, and the rows are stacked top to bottom in a single panel-sized image:
+
+```sh
+# Floyd–Steinberg on top, Atkinson below, each 480×400
+/compare.png?dither=floyd-steinberg,atkinson
+# three rows varying dither and gamma together
+/compare.png?dither=floyd-steinberg,atkinson,atkinson&gamma=0.85,0.85,0.9
+```
+
+Parameters given as single values apply to every row; `panel` can also be a list to compare profiles, for example `panel=photopainter,photopainter-tuned`, where each row uses its profile's own settings and palette. `width` and `height` describe the whole panel; a single `height` is split evenly between the rows, while a list such as `height=400,400` sets each row's height. All lists must have the same number of values. Point `epaper_frame_url` at this URL to show the comparison on the frame. In test mode, `/compare.png` serves the test card like `/frame.png`.
+
 For another panel or persistent calibration defaults, put `panels.json` beside `secrets.json` and add `"PANEL_PROFILES_FILE": "panels.json"` to `secrets.json`. Compose mounts it with the rest of `config/`; for a direct Docker run, add `-v "$PWD/panels.json:/panels.json:ro"`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`. Set it to the color the panel actually shows for that ink (for example, Spectra 6 white renders closer to `#E8E8E8` than `#FFFFFF`), so color matching and error diffusion work against real pigments rather than the driver's idealized values.
 
 ```json

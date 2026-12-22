@@ -128,6 +128,64 @@ impl RequestOptions {
         };
         Ok((settings.validate()?, &profile.palette))
     }
+
+    /// Resolve rows for `/compare.png`: any parameter may be a comma-separated list with one
+    /// value per row, and a scalar `height` is split evenly between the rows.
+    pub fn resolve_variants<'a>(
+        query: &str,
+        profiles: &'a Profiles,
+    ) -> Result<Vec<(Settings, &'a Palette)>, String> {
+        let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query)
+            .map_err(|error| format!("invalid frame options: {error}"))?;
+        let rows = pairs
+            .iter()
+            .map(|(_, value)| value.split(',').count())
+            .max()
+            .unwrap_or(1);
+        if pairs.iter().any(|(_, value)| {
+            let count = value.split(',').count();
+            count > 1 && count != rows
+        }) {
+            return Err("comma-separated lists must have the same length".into());
+        }
+        let split_height = pairs
+            .iter()
+            .filter(|(key, _)| key == "height")
+            .all(|(_, value)| !value.contains(','));
+        let mut variants = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let fields: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(key, value)| {
+                    let nth = value
+                        .split(',')
+                        .nth(row)
+                        .unwrap_or_else(|| value.split(',').next().unwrap());
+                    (key.clone(), nth.to_owned())
+                })
+                .collect();
+            let options: RequestOptions = serde_urlencoded::from_str(
+                &serde_urlencoded::to_string(&fields).expect("string pairs encode"),
+            )
+            .map_err(|error| format!("invalid frame options: {error}"))?;
+            variants.push(options.resolve(profiles).map_err(str::to_owned)?);
+        }
+        if split_height {
+            let total = variants[0].0.height;
+            if total < rows as u32 {
+                return Err(format!("height must be at least {rows} for {rows} rows"));
+            }
+            let share = total / rows as u32;
+            for (row, (settings, _)) in variants.iter_mut().enumerate() {
+                settings.height = if row + 1 < rows {
+                    share
+                } else {
+                    total - share * (rows as u32 - 1)
+                };
+            }
+        }
+        Ok(variants)
+    }
 }
 
 pub type Profiles = HashMap<String, Profile>;
@@ -219,6 +277,46 @@ pub fn load_profiles(path: Option<&Path>) -> AppResult<Profiles> {
 }
 
 pub fn png(source: &RgbImage, settings: Settings, palette: &Palette) -> ImageResult<Vec<u8>> {
+    encode(&quantize(source, settings, palette), settings.width, settings.height)
+}
+
+/// Render each variant into a horizontal band of the same panel and stack them
+/// top to bottom, so one frame can show several settings side by side.
+pub fn comparison(
+    source: &RgbImage,
+    variants: &[(Settings, Palette)],
+) -> ImageResult<Vec<u8>> {
+    let (_, palette) = &variants[0];
+    let width = variants.iter().map(|(s, _)| s.width).max().unwrap_or(1);
+    let height = variants.iter().map(|(s, _)| s.height).sum::<u32>().max(1);
+    let padding = Rgb(palette.0[palette.index_of(&Rgb([255; 3]))].output_rgb);
+    let mut canvas = RgbImage::from_pixel(width, height, padding);
+    let mut y = 0;
+    for (settings, palette) in variants {
+        let band = quantize(source, *settings, palette);
+        imageops::replace(
+            &mut canvas,
+            &band,
+            i64::from((width - settings.width) / 2),
+            i64::from(y),
+        );
+        y += settings.height;
+    }
+    encode(&canvas, width, height)
+}
+
+fn encode(image: &RgbImage, width: u32, height: u32) -> ImageResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes).write_image(
+        image.as_raw(),
+        width,
+        height,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(bytes)
+}
+
+fn quantize(source: &RgbImage, settings: Settings, palette: &Palette) -> RgbImage {
     let mut image = resize(source, settings);
     let gains = [settings.red_gain, settings.green_gain, settings.blue_gain];
     let saturation_delta = settings.saturation - 1.0;
@@ -296,15 +394,7 @@ pub fn png(source: &RgbImage, settings: Settings, palette: &Palette) -> ImageRes
         );
         image = canvas;
     }
-
-    let mut bytes = Vec::new();
-    PngEncoder::new(&mut bytes).write_image(
-        image.as_raw(),
-        width,
-        height,
-        ExtendedColorType::Rgb8,
-    )?;
-    Ok(bytes)
+    image
 }
 
 fn resize(source: &RgbImage, settings: Settings) -> RgbImage {
@@ -380,6 +470,75 @@ mod tests {
         };
         assert_eq!(render(1.0), 0);
         assert_eq!(render(0.5), 255);
+    }
+
+    #[test]
+    fn variants_split_height_and_expand_lists() {
+        let profiles = load_profiles(None).unwrap();
+        let variants =
+            RequestOptions::resolve_variants("dither=none,atkinson&gamma=0.9,0.9&height=500", &profiles)
+                .unwrap();
+        let rows = variants
+            .iter()
+            .map(|(settings, _)| {
+                (
+                    settings.height,
+                    matches!(settings.dither, Dither::Atkinson),
+                    settings.gamma,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [(250, false, 0.9), (250, true, 0.9)]);
+        assert!(RequestOptions::resolve_variants("dither=none,atkinson&gamma=0.9,0.9,1", &profiles).is_err());
+        assert_eq!(RequestOptions::resolve_variants("", &profiles).unwrap().len(), 1);
+
+        // Each row resolves its own panel profile, including its palette.
+        let six = profiles.get(DEFAULT_PANEL).unwrap().palette.clone();
+        let mut profiles = Profiles::new();
+        profiles.insert(
+            "two".to_owned(),
+            Profile {
+                settings: Settings::default(),
+                palette: Palette(
+                    [[0u8; 3], [255; 3]]
+                        .into_iter()
+                        .map(|output_rgb| PaletteColor {
+                            output_rgb,
+                            match_rgb: None,
+                        })
+                        .collect(),
+                ),
+            },
+        );
+        profiles.insert(
+            "six".to_owned(),
+            Profile {
+                settings: Settings::default(),
+                palette: six,
+            },
+        );
+        let variants = RequestOptions::resolve_variants("panel=six,two", &profiles).unwrap();
+        assert_eq!(
+            variants.iter().map(|(_, palette)| palette.0.len()).collect::<Vec<_>>(),
+            [6, 2]
+        );
+    }
+
+    #[test]
+    fn comparison_stacks_rows_top_to_bottom() {
+        let source = RgbImage::from_pixel(2, 2, Rgb([128; 3]));
+        let profiles = load_profiles(None).unwrap();
+        let variants = RequestOptions::resolve_variants("width=2&height=4&brightness=1,-1", &profiles)
+            .unwrap()
+            .into_iter()
+            .map(|(settings, palette)| (settings, palette.clone()))
+            .collect::<Vec<_>>();
+        let frame = image::load_from_memory(&comparison(&source, &variants).unwrap())
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(frame.dimensions(), (2, 4));
+        assert_eq!(frame.get_pixel(0, 0), &Rgb([255; 3]));
+        assert_eq!(frame.get_pixel(0, 3), &Rgb([0; 3]));
     }
 
     #[test]
