@@ -29,7 +29,17 @@ Put the Immich key in `IMMICH_API_KEY` and generate a separate `FRAME_API_KEY` w
 }
 ```
 
-Use the Immich base URL without `/api`. On a Docker host reachable from the frame:
+| Key | Required | Purpose |
+| --- | --- | --- |
+| `FRAME_API_KEY` | Yes | Shared secret the frame sends as `X-API-Key`; also the password for `/source` |
+| `IMMICH_URL` | With Immich | Immich base URL, without `/api` |
+| `IMMICH_ALBUM_ID` | With Immich | Album to pick photos from |
+| `IMMICH_API_KEY` | With Immich | Key for the dedicated Immich user |
+| `ROTATION_INTERVAL_SECS` | No | Seconds between photos; default `900` |
+| `ROTATION_CRON` | No | 6-field cron schedule; overrides the interval |
+| `PANEL_PROFILES_FILE` | No | Path to a `panels.json` of panel profiles |
+
+The three `IMMICH_*` keys are all-or-nothing: omit all of them to run in test mode. The same keys may be set as environment variables instead; a present `secrets.json` takes precedence. On a Docker host reachable from the frame:
 
 ```sh
 chmod 600 config/secrets.json
@@ -66,9 +76,19 @@ docker run --rm --init --name immich-epaper -p 8080:8080 \
 
 Both locations are excluded from Git and the Docker build context. The service reads `secrets.json` at startup and uses environment variables only when the file is absent.
 
-The service selects a photo immediately and then every 900 seconds by default. It fetches an Immich preview once per selection and renders in response to requests. A failed rotation leaves the last good photo available; an empty album or startup without a usable photo returns `503`. A restart selects a fresh photo.
+The service selects a photo immediately on startup and then on its rotation schedule. It fetches an Immich preview once per selection and renders in response to requests. A failed rotation leaves the last good photo available; an empty album or startup without a usable photo returns `503`. A restart selects a fresh photo.
 
-Omit all three `IMMICH_*` settings to serve the original 480×800 test card on `/frame.png`.
+### Rotation schedule
+
+By default a new photo is selected every 900 seconds. Set `ROTATION_INTERVAL_SECS` in `secrets.json` to change that.
+
+To rotate on a schedule instead, set `ROTATION_CRON`; it takes precedence over the interval. The `cron` crate requires a **6-field** expression (seconds, minutes, hours, day of month, month, day of week), so the usual 5-field `0 12 * * *` is invalid. For example, every day at noon and midnight:
+
+```json
+{ "ROTATION_CRON": "0 0 0,12 * * *" }
+```
+
+Times use the container's local time zone, which is UTC unless you set `TZ`. Add `TZ: America/New_York` under `environment:` for the service in `compose.yaml`, or pass `-e TZ=America/New_York` to `docker run`. An invalid expression is logged at startup and the service keeps running without rotating, so check `docker compose logs` if frames never change.
 
 ## Panel options
 
@@ -81,12 +101,13 @@ The default `photopainter` profile renders 480×800 with the six Spectra E6 colo
 | `fit` | `cover` (center crop) or `contain` (center with light padding) |
 | `dither` | `floyd-steinberg` (default), `bayer`, or `none` (nearest palette color) |
 | `brightness` | Additive adjustment from −1 to 1; neutral is `0` |
+| `gamma` | Exponent from 0.1 to 3; neutral is `1` and values below `1` lift shadows and midtones without clipping highlights |
 | `contrast`, `red_gain`, `green_gain`, `blue_gain` | Multipliers from 0 to 3; neutral is `1` |
 | `saturation` | Color intensity multiplier from 0 to 3; `1` is neutral and `0` removes color before palette matching |
 
-If colors look faded, try `/frame.png?saturation=1.25` and compare it to `/frame.png` while the source photo is still selected. Saturation is applied before dithering, so it changes how much colored ink the render uses. Add `"saturation": 1.25` to a panel profile’s `settings` once you find a value you like.
+If colors look faded or shadows look crushed, try `/frame.png?gamma=0.85` and compare it to `/frame.png` while the source photo is still selected; `0.8`–`0.9` is the useful range. Gamma lifts shadows and midtones without blowing out highlights, unlike additive `brightness`. For more color, try `saturation=1.25`. Both are applied before dithering, so they change how much colored ink the render uses. Add the values you like to a panel profile’s `settings`.
 
-For another panel or persistent calibration defaults, put `panels.json` beside `secrets.json` and add `"PANEL_PROFILES_FILE": "panels.json"` to `secrets.json`. Compose mounts it with the rest of `config/`; for a direct Docker run, add `-v "$PWD/panels.json:/panels.json:ro"`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`.
+For another panel or persistent calibration defaults, put `panels.json` beside `secrets.json` and add `"PANEL_PROFILES_FILE": "panels.json"` to `secrets.json`. Compose mounts it with the rest of `config/`; for a direct Docker run, add `-v "$PWD/panels.json:/panels.json:ro"`. The profiles file maps panel names to settings and a palette of 2–16 colors. `output_rgb` is the exact color sent to the display driver. Optional `match_rgb` is the color used by the ditherer when matching that ink; it defaults to `output_rgb`. Set it to the color the panel actually shows for that ink (for example, Spectra 6 white renders closer to `#E8E8E8` than `#FFFFFF`), so color matching and error diffusion work against real pigments rather than the driver's idealized values.
 
 ```json
 {
@@ -176,14 +197,3 @@ template:
 ```
 
 The changing query value makes Home Assistant refetch the image. If you want to keep credentials out of URLs and Home Assistant URL error logs, configure a **Generic Camera** instead: use the HTTPS `/source` URL, select Basic authentication, and enter `frame` and `FRAME_API_KEY` in the username and password fields.
-
-## Cron Rotation
-
-If you prefer using a cron expression instead of a simple interval, use `ROTATION_CRON`.
-
-**Note**: The `cron` crate used here requires a **6-field** expression (seconds, minutes, hours, day of month, month, day of week).
-
-Standard 5-field cron expressions (like `0 12 * * *`) will fail.
-
-Example for running every day at noon and midnight:
-`0 0 0,12 * * *`
