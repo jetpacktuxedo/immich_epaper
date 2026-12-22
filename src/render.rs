@@ -34,6 +34,7 @@ pub struct Settings {
     dither: Dither,
     brightness: f32,
     contrast: f32,
+    gamma: f32,
     saturation: f32,
     red_gain: f32,
     green_gain: f32,
@@ -49,6 +50,7 @@ impl Default for Settings {
             dither: Dither::FloydSteinberg,
             brightness: 0.0,
             contrast: 1.0,
+            gamma: 1.0,
             saturation: 1.0,
             red_gain: 1.0,
             green_gain: 1.0,
@@ -67,6 +69,9 @@ impl Settings {
         }
         if !(-1.0..=1.0).contains(&self.brightness) {
             return Err("brightness must be between -1 and 1");
+        }
+        if !(0.1..=3.0).contains(&self.gamma) {
+            return Err("gamma must be between 0.1 and 3");
         }
         if [
             self.contrast,
@@ -94,6 +99,7 @@ pub struct RequestOptions {
     dither: Option<Dither>,
     brightness: Option<f32>,
     contrast: Option<f32>,
+    gamma: Option<f32>,
     saturation: Option<f32>,
     red_gain: Option<f32>,
     green_gain: Option<f32>,
@@ -113,6 +119,7 @@ impl RequestOptions {
             dither: self.dither.unwrap_or(default.dither),
             brightness: self.brightness.unwrap_or(default.brightness),
             contrast: self.contrast.unwrap_or(default.contrast),
+            gamma: self.gamma.unwrap_or(default.gamma),
             saturation: self.saturation.unwrap_or(default.saturation),
             red_gain: self.red_gain.unwrap_or(default.red_gain),
             green_gain: self.green_gain.unwrap_or(default.green_gain),
@@ -216,7 +223,7 @@ pub fn png(source: &RgbImage, settings: Settings, palette: &Palette) -> ImageRes
     let saturation_delta = settings.saturation - 1.0;
     for pixel in image.pixels_mut() {
         let corrected = std::array::from_fn(|i| {
-            let value = f32::from(pixel[i]) / 255.0;
+            let value = (f32::from(pixel[i]) / 255.0).powf(settings.gamma);
             ((value - 0.5) * settings.contrast + 0.5 + settings.brightness) * gains[i]
         });
         let [red, green, blue] = corrected;
@@ -317,6 +324,35 @@ mod tests {
             assert_eq!(frame.get_pixel(0, 0), &Rgb(color));
             assert_eq!(frame.get_pixel(1, 0), &Rgb([255; 3]));
         }
+    }
+
+    #[test]
+    fn gamma_below_one_lifts_shadows_without_touching_neutral() {
+        let source = RgbImage::from_pixel(2, 1, Rgb([100, 100, 100]));
+        let palette = Palette(
+            [[0; 3], [255; 3]]
+                .into_iter()
+                .map(|output_rgb| PaletteColor {
+                    output_rgb,
+                    match_rgb: None,
+                })
+                .collect(),
+        );
+        let settings = Settings {
+            width: 2,
+            height: 1,
+            dither: Dither::None,
+            ..Settings::default()
+        };
+        let render = |gamma| {
+            let frame =
+                image::load_from_memory(&png(&source, Settings { gamma, ..settings }, &palette).unwrap())
+                    .unwrap()
+                    .into_rgb8();
+            frame.get_pixel(0, 0).0[0]
+        };
+        assert_eq!(render(1.0), 0);
+        assert_eq!(render(0.5), 255);
     }
 
     #[test]
