@@ -99,7 +99,7 @@ The default `photopainter` profile renders 480×800 with the six Spectra E6 colo
 | `panel` | Profile name; defaults to `photopainter` |
 | `width`, `height` | 1–4096 pixels each, up to 2,000,000 pixels total |
 | `fit` | `cover` (center crop) or `contain` (center with light padding) |
-| `dither` | `floyd-steinberg` (default), `bayer`, or `none` (nearest palette color) |
+| `dither` | `floyd-steinberg` (default), `atkinson` (brighter, punchier), `bayer`, or `none` (nearest palette color) |
 | `brightness` | Additive adjustment from −1 to 1; neutral is `0` |
 | `gamma` | Exponent from 0.1 to 3; neutral is `1` and values below `1` lift shadows and midtones without clipping highlights |
 | `contrast`, `red_gain`, `green_gain`, `blue_gain` | Multipliers from 0 to 3; neutral is `1` |

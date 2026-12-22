@@ -21,6 +21,7 @@ enum Fit {
 enum Dither {
     #[default]
     FloydSteinberg,
+    Atkinson,
     Bayer,
     None,
 }
@@ -241,6 +242,32 @@ pub fn png(source: &RgbImage, settings: Settings, palette: &Palette) -> ImageRes
             imageops::dither(&mut row, palette);
             image = imageops::rotate90(&row);
         }
+        // Atkinson: pass 1/8 of the error to each of four neighbors and drop the
+        // rest, which keeps the image brighter and more contrasty than Floyd–Steinberg.
+        Dither::Atkinson => {
+            let (width, height) = (image.width() as i64, image.height() as i64);
+            let data = image.as_mut();
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = (y * width + x) as usize * 3;
+                    let old = Rgb([data[offset], data[offset + 1], data[offset + 2]]);
+                    let nearest = palette.0[palette.index_of(&old)].matching_rgb();
+                    data[offset..offset + 3].copy_from_slice(&nearest);
+                    let error: [i16; 3] = std::array::from_fn(|i| i16::from(old[i]) - i16::from(nearest[i]));
+                    for (dx, dy) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
+                        let (nx, ny) = (x + dx, y + dy);
+                        if nx < 0 || nx >= width || ny >= height {
+                            continue;
+                        }
+                        let neighbor = (ny * width + nx) as usize * 3;
+                        for i in 0..3 {
+                            data[neighbor + i] =
+                                (i16::from(data[neighbor + i]) + error[i] / 8).clamp(0, 255) as u8;
+                        }
+                    }
+                }
+            }
+        }
         Dither::Bayer => {
             const BAYER: [[i16; 4]; 4] =
                 [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
@@ -353,6 +380,37 @@ mod tests {
         };
         assert_eq!(render(1.0), 0);
         assert_eq!(render(0.5), 255);
+    }
+
+    #[test]
+    fn atkinson_diffuses_error_and_stays_in_palette() {
+        let source = RgbImage::from_fn(8, 2, |x, _| Rgb([100 + x as u8 * 10; 3]));
+        let palette = Palette(
+            [[0; 3], [255; 3]]
+                .into_iter()
+                .map(|output_rgb| PaletteColor {
+                    output_rgb,
+                    match_rgb: None,
+                })
+                .collect(),
+        );
+        let render = |dither| {
+            let settings = Settings {
+                width: 8,
+                height: 2,
+                dither,
+                ..Settings::default()
+            };
+            image::load_from_memory(&png(&source, settings, &palette).unwrap())
+                .unwrap()
+                .into_rgb8()
+        };
+        let flat = render(Dither::None);
+        let dithered = render(Dither::Atkinson);
+        assert_ne!(flat, dithered);
+        for pixel in dithered.pixels() {
+            assert!(pixel.0 == [0; 3] || pixel.0 == [255; 3]);
+        }
     }
 
     #[test]
